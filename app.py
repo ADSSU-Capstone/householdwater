@@ -112,53 +112,52 @@ def clean_text(val):
 
 
 def process_headers(df_raw):
-    header_rows = 1
+    """
+    The workbook stores the questionnaire across rows 1-2 and responses
+    from row 3 onward. Detect the first respondent ID rather than relying
+    on a misspelled header or an old ID format.
+    """
+    data_start = None
 
-    for i in range(min(5, len(df_raw))):
-        row_str = " ".join(
-            [str(x) for x in df_raw.iloc[i].values if pd.notna(x)]
-        ).upper()
-
-        if (
-            "ROO1" in row_str
-            or "R001" in row_str
-            or ("RESPONDENT" in row_str and i > 0)
-        ):
-            header_rows = i
+    for i in range(len(df_raw)):
+        first_value = df_raw.iloc[i, 0] if df_raw.shape[1] else None
+        candidate = clean_text(first_value).upper()
+        if re.fullmatch(r"R\d{5}", candidate):
+            data_start = i
             break
 
-    if header_rows == 0:
-        header_rows = 1
-
-    cols = [""] * len(df_raw.columns)
-
-    for i in range(header_rows):
-        row_vals = (
-            df_raw.iloc[i]
-            .fillna("")
-            .astype(str)
-            .apply(clean_text)
+    if data_start is None:
+        raise ValueError(
+            "Could not identify the first respondent row. "
+            "Expected respondent IDs in the first column in the format R00001."
         )
 
-        for j, val in enumerate(row_vals):
-            if val:
-                cols[j] = f"{cols[j]} {val}".strip()
+    if data_start < 1:
+        raise ValueError("The questionnaire header rows could not be identified.")
 
-    cols = [re.sub(r"\s+", " ", c).strip() for c in cols]
+    header_rows = df_raw.iloc[:data_start]
+    cols = []
+
+    for j in range(len(df_raw.columns)):
+        pieces = []
+        for i in range(len(header_rows)):
+            value = clean_text(header_rows.iloc[i, j])
+            if value and value.lower() != "nan":
+                pieces.append(value)
+
+        # Preserve subquestion labels when the main heading is blank.
+        col_name = " | ".join(pieces) if pieces else f"UNLABELED_COLUMN_{j + 1}"
+        cols.append(re.sub(r"\s+", " ", col_name).strip())
 
     seen = {}
-    for i, c in enumerate(cols):
-        if c in seen:
-            seen[c] += 1
-            cols[i] = f"{c}_{seen[c]}"
-        else:
-            seen[c] = 1
+    unique_cols = []
+    for name in cols:
+        seen[name] = seen.get(name, 0) + 1
+        unique_cols.append(name if seen[name] == 1 else f"{name}_{seen[name]}")
 
-    df = df_raw.iloc[header_rows:].copy()
-    df.columns = cols
-
+    df = df_raw.iloc[data_start:].copy()
+    df.columns = unique_cols
     return df.reset_index(drop=True)
-
 
 def find_col(df, keywords, fallback=None):
     for c in df.columns:
@@ -381,11 +380,35 @@ except Exception as e:
     st.error(f"Could not read file: {e}")
     st.stop()
 
-df = process_headers(df_raw)
+try:
+    df = process_headers(df_raw)
+except ValueError as e:
+    st.error(str(e))
+    st.stop()
 
 for c in df.columns:
     if df[c].dtype == object:
         df[c] = df[c].apply(clean_text)
+
+# Validate respondent identifiers without deleting or silently changing records.
+id_col = df.columns[0]
+respondent_ids = df[id_col].astype(str).str.strip().str.upper()
+expected_ids = [f"R{i:05d}" for i in range(1, len(df) + 1)]
+duplicate_id_count = int(respondent_ids.duplicated().sum())
+invalid_id_count = int((~respondent_ids.str.fullmatch(r"R\d{5}")).sum())
+sequence_ok = respondent_ids.tolist() == expected_ids
+
+st.sidebar.markdown("### Dataset Check")
+st.sidebar.metric("Respondent records", len(df))
+st.sidebar.metric("Duplicate IDs", duplicate_id_count)
+if duplicate_id_count == 0 and invalid_id_count == 0 and sequence_ok:
+    st.sidebar.success("IDs are valid and sequential.")
+else:
+    st.sidebar.warning(
+        f"ID check: {invalid_id_count} invalid IDs, "
+        f"{duplicate_id_count} duplicate IDs. "
+        f"Sequential order: {'Yes' if sequence_ok else 'No'}."
+    )
 
 
 col_family = find_col(df, ["NUMBER OF LIVING"])
@@ -438,9 +461,11 @@ family_map = {
 }
 
 if col_family:
-    df["FamilySizeNum"] = (
-        df[col_family].astype(str).str.upper().map(family_map).astype(float)
+    family_values = (
+        df[col_family].astype(str).str.upper()
+        .str.replace(r"\s+", " ", regex=True).str.strip()
     )
+    df["FamilySizeNum"] = family_values.map(family_map).astype(float)
 
 income_map = {
     "5000": 5000,
@@ -451,12 +476,16 @@ income_map = {
     "15,000-20,000": 17500,
     "20,000-30,000": 25000,
     "ABOVE 30,000": 35000,
+    "ABOVE30,000": 35000,
 }
 
 if col_income:
-    df["IncomeNum"] = (
-        df[col_income].astype(str).str.upper().map(income_map).astype(float)
+    income_values = (
+        df[col_income].astype(str).str.upper()
+        .str.replace(r"\s+", "", regex=True)
+        .str.replace("–", "-", regex=False)
     )
+    df["IncomeNum"] = income_values.map(income_map).astype(float)
 
 
 tabs = st.tabs([
@@ -963,7 +992,10 @@ with tabs[4]:
                 )
 
                 for k, v in safe_value_counts(df, c).values.tolist():
-                    if str(k).upper() in [
+                    frequency = str(k).strip().upper()
+                    if frequency == "MOWNTHLY":
+                        frequency = "MONTHLY"  # display-only spelling normalization
+                    if frequency in [
                         "DAILY",
                         "WEEKLY",
                         "MONTHLY",
@@ -972,7 +1004,7 @@ with tabs[4]:
                     ]:
                         rows.append({
                             "Activity": label,
-                            "Frequency": str(k).upper(),
+                            "Frequency": frequency,
                             "Households": v,
                         })
 
