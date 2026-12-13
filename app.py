@@ -323,7 +323,7 @@ def render_svg_table(df, label_col, value_col, color="#D97736", title=None):
 
 
 activity_cols = [
-    "DRINGKING & COOKING",
+    "DRINKING & COOKING",
     "BATHING",
     "LAUNDRY",
     "TOILET FLUSHING",
@@ -335,7 +335,7 @@ activity_cols = [
 ]
 
 activity_labels = {
-    "DRINGKING & COOKING": "Drinking & Cooking",
+    "DRINKING & COOKING": "Drinking & Cooking",
     "BATHING": "Bathing",
     "LAUNDRY": "Laundry",
     "TOILET FLUSHING": "Toilet Flushing",
@@ -389,6 +389,18 @@ except ValueError as e:
 for c in df.columns:
     if df[c].dtype == object:
         df[c] = df[c].apply(clean_text)
+
+# Normalize confirmed typographical variants without changing response meaning.
+for c in df.columns:
+    if df[c].dtype == object:
+        df[c] = df[c].replace({"STRONGLY AGRRE": "STRONGLY AGREE"})
+
+# Normalize a confirmed punctuation-only duplicate in the water-source category.
+source_col = find_col(df, ["PRIMARY SOURCE OF WATER"])
+if source_col:
+    df[source_col] = df[source_col].replace({
+        "PIPED/TAP WATER(LWUA/WATER DISTRICT))": "PIPED/TAP WATER(LWUA/WATER DISTRICT)"
+    })
 
 # Validate respondent identifiers without deleting or silently changing records.
 id_col = df.columns[0]
@@ -891,6 +903,7 @@ with tabs[3]:
 
                     rules = (
                         rules[rules["lift"] > 1.0]
+                        .drop_duplicates(subset=["antecedents", "consequents"])
                         .sort_values("lift", ascending=False)
                     )
 
@@ -930,12 +943,15 @@ with tabs[3]:
                             + top["consequents"]
                         )
 
-                        render_svg_table(
-                            top[["Rule", "lift"]],
-                            "Rule",
-                            "lift",
-                            "#4A7C59",
-                            title="Top 15 Rules by Lift"
+                        st.markdown("### Top 15 Rules by Lift (with Support and Confidence)")
+                        st.dataframe(
+                            top[["Rule", "support", "confidence", "lift"]].rename(columns={
+                                "support": "Support",
+                                "confidence": "Confidence",
+                                "lift": "Lift",
+                            }),
+                            use_container_width=True,
+                            hide_index=True,
                         )
 
                     else:
