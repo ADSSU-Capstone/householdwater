@@ -274,52 +274,41 @@ def make_svg_bar(value, max_value, color="#D97736"):
 
 
 def render_svg_table(df, label_col, value_col, color="#D97736", title=None):
+    """Render a readable horizontal bar chart instead of a table."""
     if df.empty:
         return
-    
+
+    chart_df = df[[label_col, value_col]].copy()
+    chart_df[value_col] = pd.to_numeric(chart_df[value_col], errors="coerce")
+    chart_df = chart_df.dropna(subset=[value_col]).sort_values(value_col)
+
+    if chart_df.empty:
+        return
+
+    # Keep labels readable and prevent very long charts from becoming cramped.
+    height = max(3.2, min(0.55 * len(chart_df) + 1.2, 10))
+    fig, ax = plt.subplots(figsize=(10, height))
+    bars = ax.barh(
+        chart_df[label_col].astype(str),
+        chart_df[value_col],
+        color=color,
+        edgecolor="white",
+        height=0.68,
+    )
+    ax.set_xlabel(value_col, fontsize=10)
     if title:
-        st.markdown(f"**{title}**")
-
-    max_val = df[value_col].max()
-    df_disp = df.copy()
-
-    df_disp[value_col] = df_disp[value_col].apply(
-        lambda x: make_svg_bar(x, max_val, color)
-    )
-
-    html = "<table class='custom-svg-table'>"
-    html += (
-        f"<tr><th>{label_col}</th>"
-        f"<th class='bar-col'>{value_col}</th></tr>"
-    )
-
-    for _, row in df_disp.iterrows():
-        raw_label = str(row[label_col])
-
-        parts = [
-            p.strip()
-            for p in re.split(r",\s+", raw_label)
-            if p.strip()
-        ]
-
-        formatted_label = (
-            "<div style='display:flex; flex-direction:column; gap:2px;'>"
-        )
-
-        for part in parts:
-            formatted_label += (
-                f"<div style='line-height:1.3;'>{part}</div>"
-            )
-
-        formatted_label += "</div>"
-
-        html += (
-            f"<tr><td>{formatted_label}</td>"
-            f"<td>{row[value_col]}</td></tr>"
-        )
-
-    html += "</table>"
-    st.html(html)
+        ax.set_title(title, fontsize=13, fontweight="bold", loc="left", pad=12)
+    ax.grid(axis="x", linestyle="--", alpha=0.25)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.spines["bottom"].set_alpha(0.25)
+    ax.tick_params(axis="y", labelsize=9, length=0)
+    ax.tick_params(axis="x", labelsize=9)
+    ax.bar_label(bars, fmt="%.0f", padding=4, fontsize=9)
+    ax.margins(x=0.12)
+    fig.tight_layout()
+    st.pyplot(fig, use_container_width=True)
+    plt.close(fig)
 
 
 activity_cols = [
@@ -927,32 +916,63 @@ with tabs[3]:
                         ].apply(lambda s: ", ".join(sorted(s)))
 
                         st.markdown(
-                            "### Discovered Rules "
-                            "(Support >= 0.10, Confidence >= 0.60, Lift > 1.0)"
+                            "### Discovered Association Patterns"
+                        )
+                        st.caption(
+                            "Each item below is written as a sentence rather than a table. "
+                            "Support shows how common the pattern is, confidence shows how often "
+                            "the outcome occurs with the condition, and lift compares it with "
+                            "the outcome's overall frequency."
                         )
 
-                        st.dataframe(
-                            show.reset_index(drop=True),
-                            use_container_width=True,
+                        top = show.head(10).copy()
+                        chart_rules = top.copy()
+                        chart_rules["Rule"] = (
+                            chart_rules["antecedents"]
+                            + "  →  "
+                            + chart_rules["consequents"]
                         )
 
-                        top = show.head(15).copy()
-                        top["Rule"] = (
-                            top["antecedents"]
-                            + " -> "
-                            + top["consequents"]
+                        fig, ax = plt.subplots(
+                            figsize=(11, max(4, 0.62 * len(chart_rules) + 1.5))
                         )
+                        bars = ax.barh(
+                            chart_rules["Rule"].iloc[::-1],
+                            chart_rules["lift"].iloc[::-1],
+                            color="#4A7C59",
+                            edgecolor="white",
+                            height=0.68,
+                        )
+                        ax.axvline(1.0, color="#D97736", linestyle="--",
+                                   linewidth=1.5, label="Lift = 1 (no association)")
+                        ax.set_xlabel("Lift (higher values indicate a stronger positive association)")
+                        ax.set_title("Top Association Rules by Lift",
+                                     loc="left", fontsize=13, fontweight="bold")
+                        ax.grid(axis="x", linestyle="--", alpha=0.25)
+                        ax.set_axisbelow(True)
+                        ax.spines[["top", "right", "left"]].set_visible(False)
+                        ax.tick_params(axis="y", labelsize=8, length=0)
+                        ax.bar_label(bars, fmt="%.2f", padding=4, fontsize=9)
+                        ax.legend(frameon=False, loc="lower right")
+                        ax.margins(x=0.18)
+                        fig.tight_layout()
+                        st.pyplot(fig, use_container_width=True)
+                        plt.close(fig)
 
-                        st.markdown("### Top 15 Rules by Lift (with Support and Confidence)")
-                        st.dataframe(
-                            top[["Rule", "support", "confidence", "lift"]].rename(columns={
-                                "support": "Support",
-                                "confidence": "Confidence",
-                                "lift": "Lift",
-                            }),
-                            use_container_width=True,
-                            hide_index=True,
-                        )
+                        st.markdown("### What the rules mean")
+                        for rank, (_, rule) in enumerate(top.iterrows(), start=1):
+                            antecedent = str(rule["antecedents"])
+                            consequent = str(rule["consequents"])
+                            support_pct = float(rule["support"]) * 100
+                            confidence_pct = float(rule["confidence"]) * 100
+                            lift_value = float(rule["lift"])
+                            st.markdown(
+                                f"**Pattern {rank}.** When **{antecedent}** is present, "
+                                f"**{consequent}** is also observed. "
+                                f"This pattern appears in **{support_pct:.1f}%** of records, "
+                                f"has **{confidence_pct:.1f}% confidence**, and a "
+                                f"**{lift_value:.2f} lift**."
+                            )
 
                     else:
                         st.info(
@@ -1047,10 +1067,22 @@ with tabs[4]:
 
                 pivot = pivot[order]
 
-                st.dataframe(
-                    pivot,
-                    use_container_width=True,
-                )
+                fig, ax = plt.subplots(figsize=(10, 4.8))
+                image = ax.imshow(pivot.values, aspect="auto", cmap="YlGn")
+                ax.set_xticks(range(len(pivot.columns)), labels=pivot.columns)
+                ax.set_yticks(range(len(pivot.index)), labels=pivot.index)
+                ax.set_title("How Often Households Perform Each Activity",
+                             loc="left", fontsize=13, fontweight="bold")
+                ax.set_xlabel("Reported frequency")
+                ax.tick_params(axis="both", labelsize=9)
+                for i in range(pivot.shape[0]):
+                    for j in range(pivot.shape[1]):
+                        ax.text(j, i, f"{int(pivot.iloc[i, j])}",
+                                ha="center", va="center", fontsize=9)
+                fig.colorbar(image, ax=ax, label="Number of households")
+                fig.tight_layout()
+                st.pyplot(fig, use_container_width=True)
+                plt.close(fig)
 
                 flat_counts = []
 
@@ -1157,10 +1189,23 @@ with tabs[4]:
             df[col_shortage].astype(str),
         )
 
-        st.dataframe(
-            ct,
-            use_container_width=True,
-        )
+        fig, ax = plt.subplots(figsize=(9, 4.2))
+        image = ax.imshow(ct.values, aspect="auto", cmap="YlGn")
+        ax.set_xticks(range(len(ct.columns)), labels=ct.columns)
+        ax.set_yticks(range(len(ct.index)), labels=ct.index)
+        ax.set_title("Reported Water Shortage Frequency by Water Source",
+                     loc="left", fontsize=13, fontweight="bold")
+        ax.set_xlabel("How often shortage is experienced")
+        ax.set_ylabel("Primary water source")
+        ax.tick_params(axis="both", labelsize=8)
+        for i in range(ct.shape[0]):
+            for j in range(ct.shape[1]):
+                ax.text(j, i, f"{int(ct.iloc[i, j])}",
+                        ha="center", va="center", fontsize=9)
+        fig.colorbar(image, ax=ax, label="Number of households")
+        fig.tight_layout()
+        st.pyplot(fig, use_container_width=True)
+        plt.close(fig)
 
         flat_ct = []
 
