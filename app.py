@@ -495,6 +495,7 @@ tabs = st.tabs([
     "Classification (Decision Tree)",
     "Association Rules (Apriori)",
     "Conservation & Usage Patterns",
+    "Data-Driven Recommendations",
 ])
 
 
@@ -1227,3 +1228,184 @@ with tabs[4]:
                 "#4A7C59",
                 title="Shortage Experiences by Water Source"
             )
+
+with tabs[5]:
+    st.subheader("Data-Driven Household Water Management Recommendations")
+    st.caption(
+        "Recommendations below are generated from the currently uploaded household "
+        "dataset and the patterns displayed in the dashboard. Counts and percentages "
+        "are calculated from available responses; no missing results are assumed."
+    )
+
+    recommendations = []
+
+    # Consumption distribution: focus intervention on the largest observed group.
+    if "ConsumptionLevel" in df:
+        level_counts = df["ConsumptionLevel"].dropna().value_counts()
+        if not level_counts.empty:
+            dominant_level = str(level_counts.idxmax())
+            dominant_count = int(level_counts.max())
+            valid_levels = int(level_counts.sum())
+            share = dominant_count / valid_levels * 100
+            if dominant_level == "High":
+                recommendations.append((
+                    "Prioritize high-consumption households",
+                    f"The High consumption group is the largest category "
+                    f"({dominant_count:,} of {valid_levels:,} classified households, "
+                    f"or {share:.1f}%). Prioritize household-level water audits, "
+                    "leak checks, and practical conservation coaching for this group. "
+                    "Use the activity profile below to focus the coaching on the "
+                    "activities respondents identify as water-intensive."
+                ))
+            elif dominant_level == "Medium":
+                recommendations.append((
+                    "Prevent medium consumption from increasing",
+                    f"The Medium consumption group is the largest category "
+                    f"({dominant_count:,} of {valid_levels:,} classified households, "
+                    f"or {share:.1f}%). Introduce preventive conservation reminders "
+                    "and monitor whether these households shift toward the Low or "
+                    "High category in subsequent assessments."
+                ))
+            else:
+                recommendations.append((
+                    "Maintain and reinforce lower-use practices",
+                    f"The Low consumption group is the largest category "
+                    f"({dominant_count:,} of {valid_levels:,} classified households, "
+                    f"or {share:.1f}%). Document the practices used by these "
+                    "households and share practical examples with other households "
+                    "while continuing to monitor consumption."
+                ))
+
+    # Family size comparison.
+    if {"FamilySizeNum", "DailyLiters"}.issubset(df.columns):
+        family_use = (
+            df.dropna(subset=["FamilySizeNum", "DailyLiters"])
+            .groupby("FamilySizeNum")
+            .agg(mean_liters=("DailyLiters", "mean"), households=("DailyLiters", "size"))
+            .sort_values("mean_liters", ascending=False)
+        )
+        if not family_use.empty:
+            top_family = family_use.index[0]
+            top_mean = float(family_use.iloc[0]["mean_liters"])
+            top_n = int(family_use.iloc[0]["households"])
+            family_label = f"{top_family:g} persons (group midpoint)"
+            recommendations.append((
+                "Tailor conservation guidance to household size",
+                f"The highest observed mean daily use is in the {family_label} "
+                f"household-size category ({top_mean:.1f} liters per household per "
+                f"day; {top_n:,} complete records). Provide guidance that accounts "
+                "for the number of household members, and compare per-person use "
+                "before concluding that larger households are less efficient."
+            ))
+
+    # Most water-consuming activity, based on the respondents' direct selection.
+    if col_most_activity:
+        activity_counts = safe_value_counts(df, col_most_activity)
+        if not activity_counts.empty:
+            activity = str(activity_counts.iloc[0]["Label"])
+            count = int(activity_counts.iloc[0]["Count"])
+            total = int(activity_counts["Count"].sum())
+            recommendations.append((
+                "Target the activity most often identified as water-intensive",
+                f"'{activity}' received the highest number of selections "
+                f"({count:,} of {total:,} valid responses, or "
+                f"{count / total * 100:.1f}%). Direct conservation demonstrations "
+                f"and information materials toward reducing water use during "
+                f"{activity.lower()}, then reassess the activity profile."
+            ))
+
+    # Water source and shortage reports.
+    if col_source and col_shortage:
+        shortage_data = df[[col_source, col_shortage]].dropna().copy()
+        if not shortage_data.empty:
+            shortage_data[col_shortage] = shortage_data[col_shortage].astype(str).str.strip()
+            shortage_data[col_source] = shortage_data[col_source].astype(str).str.strip()
+            shortage_terms = ("often", "frequently", "always", "regularly")
+            shortage_mask = shortage_data[col_shortage].str.lower().apply(
+                lambda value: any(term in value for term in shortage_terms)
+            )
+            if shortage_mask.any():
+                shortage_by_source = (
+                    shortage_data.loc[shortage_mask, col_source]
+                    .value_counts()
+                )
+                source = str(shortage_by_source.index[0])
+                count = int(shortage_by_source.iloc[0])
+                recommendations.append((
+                    "Investigate water-source reliability",
+                    f"Among responses whose wording indicates recurring shortage, "
+                    f"'{source}' has the largest number of reports ({count:,}). "
+                    "Coordinate a source-specific inspection and verify supply "
+                    "continuity with the affected households before prioritizing "
+                    "infrastructure or scheduling interventions."
+                ))
+            else:
+                common_shortage = shortage_data[col_shortage].value_counts()
+                response = str(common_shortage.index[0])
+                count = int(common_shortage.iloc[0])
+                recommendations.append((
+                    "Monitor reported water availability",
+                    f"The most common shortage response is '{response}' "
+                    f"({count:,} valid responses). Review the full source-by-shortage "
+                    "cross-tabulation and conduct periodic follow-up to identify "
+                    "whether any water source requires intervention."
+                ))
+
+    # Conservation practice adoption and the most reported method.
+    if col_conserve:
+        conserve_counts = safe_value_counts(df, col_conserve)
+        if not conserve_counts.empty:
+            top_response = str(conserve_counts.iloc[0]["Label"])
+            top_count = int(conserve_counts.iloc[0]["Count"])
+            total = int(conserve_counts["Count"].sum())
+            response_lower = top_response.lower()
+            if any(term in response_lower for term in ("no", "never", "not practice", "none")):
+                action = (
+                    "Strengthen household awareness and practical demonstrations, "
+                    "then identify barriers that prevent households from adopting "
+                    "water-conservation practices."
+                )
+            else:
+                action = (
+                    "Reinforce existing conservation behavior and identify which "
+                    "practices can be expanded to households reporting limited or "
+                    "no adoption."
+                )
+            recommendations.append((
+                "Improve conservation-practice adoption",
+                f"The most frequent response to the conservation-practice question "
+                f"is '{top_response}' ({top_count:,} of {total:,} valid responses, "
+                f"or {top_count / total * 100:.1f}%). {action}"
+            ))
+
+    if col_practice:
+        method_counts = safe_value_counts(df, col_practice, limit=1)
+        if not method_counts.empty:
+            method = str(method_counts.iloc[0]["Label"])
+            count = int(method_counts.iloc[0]["Count"])
+            recommendations.append((
+                "Build on the most commonly reported conservation method",
+                f"'{method}' is the most frequently reported method "
+                f"({count:,} responses). Use it as an entry point for community "
+                "information activities, while also promoting other feasible "
+                "methods shown in the dashboard's conservation-method profile."
+            ))
+
+    if recommendations:
+        for index, (heading, detail) in enumerate(recommendations, start=1):
+            st.markdown(f"#### {index}. {heading}")
+            st.write(detail)
+            if index != len(recommendations):
+                st.markdown("---")
+        st.info(
+            "Implementation note: Treat these findings as priorities for follow-up, "
+            "not proof of cause and effect. Validate proposed actions with household "
+            "consultations and monitor the same indicators over time."
+        )
+    else:
+        st.warning(
+            "The uploaded dataset does not contain enough recognized results to "
+            "generate recommendations. Check that the consumption, activity, "
+            "conservation, and water-shortage questionnaire columns are included."
+        )
+
